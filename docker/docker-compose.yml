@@ -1,0 +1,157 @@
+version: "3.9"
+
+# ── FINSCOUT  –  Full-stack docker-compose ───────────────────────
+# Usage:
+#   docker compose up -d
+#   docker compose --profile etl up etl-worker   # run ETL manually
+
+networks:
+  finscout-net:
+    driver: bridge
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:
+
+services:
+  # ── PostgreSQL 16 with pgvector ─────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: finscout-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       finscout
+      POSTGRES_USER:     finscout
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_prod}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    ports:
+      - "5432:5432"
+    networks:
+      - finscout-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finscout -d finscout"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 8G
+
+  # ── Redis (search cache + Celery broker) ───────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: finscout-redis
+    restart: unless-stopped
+    command: redis-server --maxmemory 1gb --maxmemory-policy allkeys-lru
+    volumes:
+      - redisdata:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - finscout-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 5
+
+  # ── FastAPI backend ─────────────────────────────────────────────
+  api:
+    build:
+      context: ../backend
+      dockerfile: ../docker/Dockerfile.backend
+    container_name: finscout-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL:        postgresql+asyncpg://finscout:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/finscout
+      REDIS_URL:           redis://redis:6379/0
+      OPENAI_API_KEY:      ${OPENAI_API_KEY}
+      ANTHROPIC_API_KEY:   ${ANTHROPIC_API_KEY}
+      AWS_ACCESS_KEY_ID:   ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_REGION:          ap-south-1
+      S3_BUCKET:           ${S3_BUCKET:-finscout-reports}
+      JWT_SECRET_KEY:      ${JWT_SECRET_KEY:-change_me}
+      DEBUG:               "false"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - finscout-net
+    volumes:
+      - ../backend:/app
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+
+  # ── Next.js frontend ────────────────────────────────────────────
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: ../docker/Dockerfile.frontend
+    container_name: finscout-frontend
+    restart: unless-stopped
+    environment:
+      NEXT_PUBLIC_API_URL: http://api:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    networks:
+      - finscout-net
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  # ── Celery ETL worker ────────────────────────────────────────────
+  etl-worker:
+    build:
+      context: ../backend
+      dockerfile: ../docker/Dockerfile.backend
+    container_name: finscout-etl
+    restart: unless-stopped
+    command: celery -A etl.celery_app worker -Q etl -c 2 --loglevel=info
+    environment:
+      DATABASE_URL:      postgresql+asyncpg://finscout:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/finscout
+      REDIS_URL:         redis://redis:6379/0
+      OPENAI_API_KEY:    ${OPENAI_API_KEY}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+    depends_on:
+      - postgres
+      - redis
+    networks:
+      - finscout-net
+    profiles:
+      - etl
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+
+  # ── Celery Beat (scheduler) ────────────────────────────────────
+  etl-scheduler:
+    build:
+      context: ../backend
+      dockerfile: ../docker/Dockerfile.backend
+    container_name: finscout-scheduler
+    restart: unless-stopped
+    command: celery -A etl.celery_app beat --loglevel=info
+    environment:
+      DATABASE_URL: postgresql+asyncpg://finscout:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/finscout
+      REDIS_URL:    redis://redis:6379/0
+    depends_on:
+      - redis
+    networks:
+      - finscout-net
+    profiles:
+      - etl
