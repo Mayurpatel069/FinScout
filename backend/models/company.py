@@ -16,7 +16,7 @@ class Company(Base):
 
     id: Mapped[str]          = mapped_column(String(36), primary_key=True)
     name: Mapped[str]         = mapped_column(String(500), nullable=False)
-    cin: Mapped[str]          = mapped_column(String(21), unique=True, nullable=False)
+    cin: Mapped[str | None]   = mapped_column(String(21), unique=True, nullable=True)
     bse_code: Mapped[str | None]   = mapped_column(String(10))
     nse_symbol: Mapped[str | None] = mapped_column(String(20))
     industry: Mapped[str]          = mapped_column(String(200))

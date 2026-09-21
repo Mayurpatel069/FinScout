@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     embedding_model: str = "text-embedding-3-large"
     embedding_dimensions: int = 3072
-    llm_model: str = "claude-opus-4-7"
+    llm_model: str = "claude-sonnet-4-6"
 
     # S3
     aws_access_key_id: str = ""

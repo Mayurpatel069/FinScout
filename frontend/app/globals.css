@@ -224,6 +224,7 @@ input[type="checkbox"] { accent-color: var(--gold); width: 13px; height: 13px; c
 .delay-400 { animation-delay: 400ms; }
 
 @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.35} }
+@keyframes spin  { from{transform:rotate(0deg)} to{transform:rotate(360deg)} }
 
 /* ─── Light Theme ────────────────────────────────────────────── */
 [data-theme="light"] {

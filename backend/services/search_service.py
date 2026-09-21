@@ -172,5 +172,28 @@ class SearchService:
         return [{"type": "company", "text": r.name, "subtitle": r.industry} for r in rows]
 
     async def get_trending(self) -> list[dict]:
-        from lib.mockData import TRENDING_QUERIES  # fallback for MVP
-        return [{"query": q, "count": 100} for q in TRENDING_QUERIES[:10]]
+        from models.search_log import SearchLog
+        from sqlalchemy import func
+        stmt = (
+            select(SearchLog.query, func.count().label("cnt"))
+            .group_by(SearchLog.query)
+            .order_by(func.count().desc())
+            .limit(10)
+        )
+        rows = (await self.db.execute(stmt)).all()
+        if rows:
+            return [{"query": r.query, "count": r.cnt} for r in rows]
+        # seed defaults until real data accumulates
+        defaults = [
+            "common control transaction accounting",
+            "Ind AS 116 lease liability recognition",
+            "related party transactions disclosure",
+            "impairment of goodwill Ind AS 36",
+            "ESOP accounting Ind AS 102",
+            "revenue recognition Ind AS 115",
+            "deferred tax asset recognition",
+            "going concern disclosure",
+            "fair value measurement Ind AS 113",
+            "segment reporting Ind AS 108",
+        ]
+        return [{"query": q, "count": 0} for q in defaults]

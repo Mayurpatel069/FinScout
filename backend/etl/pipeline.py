@@ -19,6 +19,7 @@ from datetime import date, timedelta
 from typing import Sequence
 import httpx
 import structlog
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import AsyncSessionLocal
@@ -26,7 +27,9 @@ from models.company import Company
 from models.filing  import Filing, FilingStatus, ReportTypeEnum
 from models.chunk   import Chunk, ChunkTypeEnum
 from etl.bse_scraper     import BSEScraper, BSEFiling
+from etl.nse_scraper     import NSEScraper, NSEFiling
 from etl.pdf_processor   import PDFProcessor, TextChunk
+from etl.classifier      import classify_company
 from services.embedding_service import EmbeddingService
 from config import get_settings
 
@@ -60,9 +63,15 @@ class ETLPipeline:
             follow_redirects=True,
             timeout=60,
         ) as http:
-            bse = BSEScraper(http)
+            bse  = BSEScraper(http)
+            nse  = NSEScraper(http)
             tasks = []
+
             async for filing in bse.fetch_filings(from_date, to_date):
+                stats["fetched"] += 1
+                tasks.append(self._process_filing(filing, http, limits, dry_run))
+
+            async for filing in nse.fetch_filings(from_date, to_date):
                 stats["fetched"] += 1
                 tasks.append(self._process_filing(filing, http, limits, dry_run))
 
@@ -85,7 +94,7 @@ class ETLPipeline:
     # ── Per-filing processing ─────────────────────────────────────
     async def _process_filing(
         self,
-        filing: BSEFiling,
+        filing: BSEFiling | NSEFiling,
         http: httpx.AsyncClient,
         sem: asyncio.Semaphore,
         dry_run: bool,
@@ -95,7 +104,8 @@ class ETLPipeline:
                 company = await self._get_or_create_company(db, filing)
 
                 # ── Check for duplicate ──────────────────────────
-                if await self._is_duplicate(db, filing.attachment_id):
+                dedup_id = getattr(filing, "attachment_id", None) or getattr(filing, "doc_id", "")
+                if await self._is_duplicate(db, dedup_id):
                     return {"skipped": True}
 
                 # ── Download PDF ─────────────────────────────────
@@ -144,8 +154,10 @@ class ETLPipeline:
 
                 # ── Refresh full-text search vectors ────────────
                 await db.execute(
-                    "UPDATE chunks SET search_vector = to_tsvector('english', text) "
-                    "WHERE filing_id = :fid AND search_vector IS NULL",
+                    text(
+                        "UPDATE chunks SET search_vector = to_tsvector('english', text) "
+                        "WHERE filing_id = :fid AND search_vector IS NULL"
+                    ),
                     {"fid": db_filing.id},
                 )
 
@@ -202,19 +214,33 @@ class ETLPipeline:
             log.error("download_failed", url=url, error=str(exc))
             return None
 
-    async def _get_or_create_company(self, db: AsyncSession, f: BSEFiling) -> Company:
-        from sqlalchemy import select
-        stmt = select(Company).where(Company.bse_code == f.bse_code)
-        row  = (await db.execute(stmt)).scalar_one_or_none()
+    async def _get_or_create_company(
+        self, db: AsyncSession, f: BSEFiling | NSEFiling
+    ) -> Company:
+        from sqlalchemy import select, or_
+        from models.company import ExchangeEnum
+
+        is_nse = isinstance(f, NSEFiling)
+
+        lookup = (
+            Company.nse_symbol == f.nse_symbol  # type: ignore[union-attr]
+            if is_nse
+            else Company.bse_code == f.bse_code  # type: ignore[union-attr]
+        )
+        row = (await db.execute(select(Company).where(lookup))).scalar_one_or_none()
         if row:
             return row
+
+        tags = classify_company(None, "Unknown", f.company_name)
         company = Company(
             id=str(uuid.uuid4()),
             name=f.company_name,
-            cin="",                       # populated later via BSE company master
-            bse_code=f.bse_code,
+            cin=None,
+            bse_code=getattr(f, "bse_code", None),
+            nse_symbol=getattr(f, "nse_symbol", None),
+            exchange=ExchangeEnum.NSE if is_nse else ExchangeEnum.BSE,
             industry="Unknown",
-            sector="Unknown",
+            sector=tags["sector_inferred"],
         )
         db.add(company)
         await db.flush()

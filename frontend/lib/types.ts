@@ -76,19 +76,10 @@ export interface AIAnswer {
 }
 
 export interface FilterState {
-  years: string[];
-  industries: string[];
-  sectors: string[];
-  exchanges: ("BSE" | "NSE")[];
-  netWorthMin: number;
+  selectedYears: string[];
+  selectedIndustries: string[];
   netWorthMax: number;
-  revenueMin: number;
-  revenueMax: number;
-  marketCapMin: number;
-  marketCapMax: number;
-  auditors: string[];
-  reportTypes: string[];
-  searchQuery: string;
+  exchange: "ALL" | "BSE" | "NSE" | "BOTH";
 }
 
 export interface AnalyticsTrend {
